@@ -10,7 +10,7 @@ from language.lexer import Lexer
 from language.parser import Parser
 from language.semantic import SemanticAnalyzer, TOP
 from language.poliz import Compiler
-from language.interpreter import Interpreter
+from language.interpreter import Interpreter, RuntimeFault, Execution
 from .poliz_panel import PolizPanel
 from language.tables import TW, TL
 from language.numbers import display_value
@@ -46,6 +46,8 @@ class LabApp(tk.Tk):
         self.compilation = None
         self.execution = None
         self.executing = False
+        self.run_cancel = threading.Event()
+        self.input_reply = None
         self.version = 0
         self.busy = False
         self.messages = queue.Queue()
@@ -234,6 +236,7 @@ class LabApp(tk.Tk):
         return tree
 
     def changed(self):
+        self.stop_execution()
         self.version += 1
         self.compilation = None
         self.execution = None
@@ -332,6 +335,7 @@ class LabApp(tk.Tk):
         menu.tk_popup(self.winfo_pointerx(), self.winfo_pointery())
 
     def clear_result(self):
+        self.stop_execution()
         self.compilation = None
         self.execution = None
         self.poliz_panel.reset()
@@ -572,26 +576,79 @@ class LabApp(tk.Tk):
             return
         self.executing = True
         version, program = self.version, self.compilation
-        inputs = self.poliz_panel.input_values()
+        self.run_cancel = threading.Event()
+        cancel = self.run_cancel
+        messages = queue.Queue()
+        self.run_messages = messages
+        self.poliz_panel.write('')
+        self.poliz_panel.finish_input()
+        self.poliz_panel.notebook.select(self.poliz_panel.console)
+        self.poliz_panel.prompt.configure(text='Выполнение программы…')
+        self.poliz_panel.status.configure(text='Программа выполняется.')
         self.poliz_panel.run_button.configure(state='disabled')
+        self.poliz_panel.stop_button.configure(state='normal', command=self.stop_execution)
+        self.poliz_panel.submit_button.configure(command=self.submit_input)
+        def request(entry, pc, error):
+            reply = queue.Queue(maxsize=1)
+            messages.put(('input', (entry, pc, error, reply)))
+            while not cancel.is_set():
+                try:
+                    return reply.get(timeout=.1)
+                except queue.Empty:
+                    pass
+            raise RuntimeFault('Выполнение остановлено пользователем.')
         def worker():
-            self.run_messages.put((version, Interpreter().run(program, inputs)))
-        self.run_messages = queue.Queue()
+            try:
+                result = Interpreter().run(program, input_provider=request,
+                    output_handler=lambda text: messages.put(('output', text)),
+                    cancelled=cancel.is_set)
+            except Exception as error:
+                result = Execution(error=f'Ошибка выполнения: {error}')
+            messages.put(('done', (version, result)))
         threading.Thread(target=worker, daemon=True).start()
         self.after(50, self._poll_execution)
 
-    def _poll_execution(self):
-        try:
-            version, result = self.run_messages.get_nowait()
-        except queue.Empty:
-            self.after(50, self._poll_execution)
+    def submit_input(self):
+        if self.input_reply is None or self.run_cancel.is_set():
             return
-        self.executing = False
-        if version == self.version and self._fresh() and self.compilation is not None:
-            self.execution = result
-            self.poliz_panel.render_execution(result)
-            self.status.set('✓ Выполнение завершено' if result.ok else result.error)
-            self.poliz_panel.run_button.configure(state='normal')
+        reply, self.input_reply = self.input_reply, None
+        reply.put_nowait(self.poliz_panel.inputs.get())
+        self.poliz_panel.finish_input()
+        self.poliz_panel.prompt.configure(text='Выполнение программы…')
+
+    def stop_execution(self):
+        self.run_cancel.set()
+        self.input_reply = None
+        if hasattr(self, 'poliz_panel'):
+            self.poliz_panel.finish_input()
+
+    def _poll_execution(self):
+        for _ in range(200):
+            try:
+                kind, data = self.run_messages.get_nowait()
+            except queue.Empty:
+                break
+            if kind == 'input' and not self.run_cancel.is_set():
+                entry, pc, error, self.input_reply = data
+                self.poliz_panel.request_input(entry, pc, error)
+                self.poliz_panel.status.configure(text=f'Ожидание ввода: {entry.name}.')
+            elif kind == 'output' and not self.run_cancel.is_set():
+                self.poliz_panel.append_output(data)
+            elif kind == 'done':
+                version, result = data
+                self.executing = False
+                self.input_reply = None
+                if version == self.version and self._fresh() and self.compilation is not None:
+                    self.execution = result
+                    self.poliz_panel.render_execution(result)
+                    self.status.set('✓ Выполнение завершено' if result.ok else result.error)
+                    self.poliz_panel.run_button.configure(state='normal')
+                return
+        self.after(50, self._poll_execution)
+
+    def destroy(self):
+        self.stop_execution()
+        super().destroy()
 
     def close(self):
         if self._confirm_replace(): self.destroy()

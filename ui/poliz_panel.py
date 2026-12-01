@@ -14,7 +14,8 @@ class PolizPanel(ttk.Frame):
                                      command=run, state='disabled')
         self.run_button.pack(side='left')
         ttk.Button(bar, text='К ошибке', command=show_error).pack(side='left', padx=4)
-        ttk.Label(bar, text='Ctrl+Enter - выполнить из поля ввода').pack(side='right')
+        self.stop_button = ttk.Button(bar, text='■ Остановить', state='disabled')
+        self.stop_button.pack(side='left', padx=4)
         self.notebook = ttk.Notebook(self)
         self.notebook.pack(fill='both', expand=True, pady=8)
         self.console = ttk.Frame(self.notebook)
@@ -25,10 +26,16 @@ class PolizPanel(ttk.Frame):
         output_card = ttk.Frame(self.panes, padding=12, style='Card.TFrame')
         self.panes.add(input_card, weight=1)
         self.panes.add(output_card, weight=3)
-        self.inputs = self.text_card(input_card, 'Входные данные', height=4, editable=True)
-        self.inputs.bind('<Control-Return>', lambda _: (run(), 'break')[1])
-        ttk.Label(input_card, text='Вводите значения по порядку readln: каждое с новой строки или через пробел.',
-                  background='white', wraplength=600).pack(anchor='w', pady=(8, 0))
+        self.prompt = ttk.Label(input_card, text='При выполнении readln здесь появится запрос значения.',
+                                background='white', wraplength=600)
+        self.prompt.pack(anchor='w', pady=(0, 8))
+        row = ttk.Frame(input_card, style='Card.TFrame')
+        row.pack(fill='x')
+        self.inputs = ttk.Entry(row, font=('Consolas', 16), state='disabled')
+        self.inputs.pack(side='left', fill='x', expand=True, ipady=8)
+        self.submit_button = ttk.Button(row, text='Ввести ↵', state='disabled')
+        self.submit_button.pack(side='left', padx=(10, 0))
+        self.inputs.bind('<Return>', lambda _: (self.submit_button.invoke(), 'break')[1])
         self.output = self.text_card(output_card, 'Результат выполнения', height=12, editable=False)
         self.output.tag_configure('error', foreground='#af3046')
         footer = ttk.Frame(output_card, style='Card.TFrame')
@@ -70,8 +77,24 @@ class PolizPanel(ttk.Frame):
             self.clipboard_clear()
             self.clipboard_append(text)
 
-    def input_values(self):
-        return self.inputs.get('1.0', 'end-1c').split()
+    def request_input(self, entry, pc, error=''):
+        self.prompt.configure(text=(error + '\n' if error else '') +
+            f'readln: {entry.name} ({entry.type}), команда ПОЛИЗ №{pc}. Введите одно значение.')
+        self.inputs.configure(state='normal')
+        self.inputs.delete(0, 'end')
+        self.submit_button.configure(state='normal')
+        self.notebook.select(self.console)
+        self.inputs.focus_set()
+
+    def finish_input(self):
+        self.inputs.configure(state='disabled')
+        self.submit_button.configure(state='disabled')
+
+    def append_output(self, text):
+        self.output.configure(state='normal')
+        self.output.insert('end', text + '\n')
+        self.output.see('end')
+        self.output.configure(state='disabled')
 
     def write(self, text):
         self.output.configure(state='normal')
@@ -80,6 +103,8 @@ class PolizPanel(ttk.Frame):
         self.output.configure(state='disabled')
 
     def reset(self):
+        self.finish_input()
+        self.stop_button.configure(state='disabled')
         self.run_button.configure(state='disabled')
         self.status.configure(text='Результат не построен. Нажмите F8.')
         SemanticPanel.fill(self.code, ())
@@ -92,12 +117,15 @@ class PolizPanel(ttk.Frame):
             d = result.diagnostics[0]
             self.status.configure(text=f'{d.phase}: {d.line}:{d.column} - {d.message}')
             return
-        self.status.configure(text=f'Трансляция завершена: {len(result.code)} элементов. Входные данные задаются на вкладке «Ввод и вывод».')
+        self.status.configure(text=f'Трансляция завершена: {len(result.code)} элементов. Нажмите F9; readln запросит ввод во время выполнения.')
         SemanticPanel.fill(self.code, ((i, t.pair, t.text, f'{t.line}:{t.column}')
                                       for i, t in enumerate(result.code, 1)))
         self.run_button.configure(state='normal')
 
     def render_execution(self, result):
+        self.finish_input()
+        self.stop_button.configure(state='disabled')
+        self.prompt.configure(text='Выполнение завершено.' if result.ok else 'Выполнение остановлено.')
         SemanticPanel.fill(self.trace, ((i, s.pc, s.item, ' · '.join(s.stack) or '∅', s.memory, s.output)
                                        for i, s in enumerate(result.trace, 1)))
         self.write('\n'.join(result.output) + ('\nОшибка: ' + result.error if result.error else ''))

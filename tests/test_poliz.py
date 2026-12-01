@@ -16,6 +16,40 @@ def compile_source(source):
 
 
 class PolizTests(unittest.TestCase):
+    def test_interactive_input_output_and_unchanged_poliz(self):
+        source = (Path(__file__).resolve().parents[1] /
+                  'examples/poliz/valid/12_intervals.txt').read_text(encoding='utf-8')
+        program = compile_source(source)
+        before = list(program.code)
+        values = iter(['3', '5', '15', '25'])
+        events = []
+        def read(entry, pc, error):
+            self.assertFalse(error)
+            events.append(('read', entry.name))
+            return next(values)
+        result = Interpreter().run(program, input_provider=read,
+                                  output_handler=lambda text: events.append(('write', text)))
+        self.assertTrue(result.ok, result.error)
+        self.assertEqual(events, [('read', 'n'), ('read', 'x'), ('write', '1'),
+            ('read', 'x'), ('write', '2'), ('read', 'x'), ('write', '3')])
+        self.assertEqual(program.code, before)
+        self.assertEqual(result.output, ['1', '2', '3'])
+
+    def test_interactive_invalid_input_retry_and_cancel(self):
+        program = compile_source('dim a %:readln a:writeln a:end')
+        values = iter(['hello', '1.5', '7'])
+        errors = []
+        def read(entry, pc, error):
+            errors.append(error)
+            return next(values)
+        result = Interpreter().run(program, input_provider=read)
+        self.assertTrue(result.ok, result.error)
+        self.assertEqual(result.output, ['7'])
+        self.assertEqual(len(errors), 3)
+        self.assertTrue(errors[1] and errors[2])
+        result = Interpreter().run(program, cancelled=lambda: True)
+        self.assertIn('остановлено', result.error)
+
     def test_handwritten_intervals_exact_positions(self):
         source = (Path(__file__).resolve().parents[1] /
                   'examples/poliz/valid/12_intervals.txt').read_text(encoding='utf-8')

@@ -58,7 +58,8 @@ class RuntimeFault(Exception):
 class Interpreter:
     """Стековая машина; ввод передаётся явно, eval/exec не используются."""
 
-    def run(self, program, inputs=(), *, max_steps=100000, trace=True):
+    def run(self, program, inputs=(), *, max_steps=100000, trace=True,
+            input_provider=None, output_handler=None, cancelled=None):
         result = Execution()
         if not program.ok:
             result.error = 'Выполнение запрещено: программа не прошла трансляцию.'
@@ -66,9 +67,13 @@ class Interpreter:
         self.program, self.result = program, result
         self.stack = []
         self.input = iter(inputs)
+        self.input_provider = input_provider
+        self.output_handler = output_handler
         self.pc = 1
         try:
             for _ in range(max_steps):
+                if cancelled is not None and cancelled():
+                    raise RuntimeFault('Выполнение остановлено пользователем.')
                 if not 1 <= self.pc <= len(program.code):
                     raise RuntimeFault('Неверная метка перехода.')
                 result.pc = self.pc
@@ -126,7 +131,19 @@ class Interpreter:
         return self.stack.pop()
 
     def read(self, address):
-        raw = str(next(self.input)).strip()
+        if self.input_provider is None:
+            return self.parse_input(address, next(self.input))
+        entry = self.program.identifiers[address.index - 1]
+        error = ''
+        while True:
+            raw = self.input_provider(entry, self.pc, error)
+            try:
+                return self.parse_input(address, raw)
+            except RuntimeFault as fault:
+                error = str(fault)
+
+    def parse_input(self, address, raw):
+        raw = str(raw).strip()
         expected = self.program.identifiers[address.index - 1].type
         if expected == BOOL:
             if raw.lower() not in ('true', 'false'):
@@ -175,7 +192,10 @@ class Interpreter:
                 address = self.outst()
                 self.let(address, self.read(address))
             elif k == EXTRA['W']:
-                self.result.output.append(show(self.outst()))
+                text = show(self.outst())
+                self.result.output.append(text)
+                if self.output_handler is not None:
+                    self.output_handler(text)
             elif k == EXTRA['STEP']:
                 if self.outst() == 0:
                     raise RuntimeFault('Шаг for не может быть нулевым.')

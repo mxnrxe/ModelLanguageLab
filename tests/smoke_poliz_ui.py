@@ -18,6 +18,20 @@ def wait(app):
     app.update()
 
 
+def wait_input(app):
+    deadline = time.monotonic() + 10
+    while app.input_reply is None and time.monotonic() < deadline:
+        app.update()
+        time.sleep(.01)
+    assert app.executing and app.input_reply is not None
+
+
+def enter(app, value):
+    wait_input(app)
+    app.poliz_panel.inputs.insert(0, value)
+    app.poliz_panel.submit_button.invoke()
+
+
 app = LabApp()
 try:
     app.update()
@@ -28,8 +42,11 @@ try:
     assert app.compilation.ok and app.semantic_result.ok and app.syntax_result.ok
     assert app.stage_tabs.select() == str(app.poliz_panel)
     assert len(app.poliz_panel.code.get_children()) == len(app.compilation.code)
-    app.poliz_panel.inputs.insert('1.0','7')
     app.run_poliz()
+    enter(app, 'wrong')
+    wait_input(app)
+    assert 'Ожидалось' in app.poliz_panel.prompt['text']
+    enter(app, '7')
     wait(app)
     assert app.execution.ok and app.execution.output == ['10']
     assert app.poliz_panel.trace.get_children()
@@ -41,8 +58,34 @@ try:
         data = json.loads(path.read_text(encoding='utf-8'))
         assert data['execution']['output'] == ['10']
         assert data['compilation']['code']
+    app.editor.set_source((Path(__file__).resolve().parents[1] /
+                          'examples/poliz/valid/12_intervals.txt').read_text(encoding='utf-8'))
+    app.update()
+    app.analyze_poliz()
+    wait(app)
+    before = list(app.compilation.code)
+    app.run_poliz()
+    enter(app, '3')
+    enter(app, '5')
+    wait_input(app)
+    assert app.poliz_panel.output.get('1.0', 'end').strip() == '1'
+    enter(app, '15')
+    wait_input(app)
+    assert app.poliz_panel.output.get('1.0', 'end').strip() == '1\n2'
+    enter(app, '25')
+    wait(app)
+    assert app.execution.output == ['1', '2', '3']
+    assert app.compilation.code == before
+    app.run_poliz()
+    wait_input(app)
+    app.poliz_panel.stop_button.invoke()
+    wait(app)
+    assert 'остановлено' in app.execution.error
+    app.run_poliz()
+    wait_input(app)
     app.editor.set_source('dim a %:a := true:end')
     app.update()
+    wait(app)
     assert app.compilation is None and app.execution is None
     assert str(app.poliz_panel.run_button['state']) == 'disabled'
     app.analyze_poliz()
