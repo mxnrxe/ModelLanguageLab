@@ -1,0 +1,6 @@
+dim n,i %
+dim x !
+readln n
+for i := 1 to n [readln x
+if (x <= 10) writeln 1 else if (x <= 20) writeln 2 else writeln 3] next
+end

@@ -1,4 +1,4 @@
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from .models import Token
 from .parser import PAIRS
@@ -37,6 +37,7 @@ class Compiler(SemanticAnalyzer):
         checked = super().analyze(lexical, **kwargs)
         if checked.ok:
             self.put_op('.', self.eof)
+            self.remove_unused_temporaries(len(lexical.identifiers))
         return Compilation(**vars(checked), code=self.P if checked.ok else [],
                            constants=[n.value for n in lexical.numbers])
 
@@ -153,19 +154,63 @@ class Compiler(SemanticAnalyzer):
         self.result.identifiers.append(Identifier(index, name, INT, index))
         return Token(3, index, name, token.start, token.end, token.line, token.column)
 
+    def remove_unused_temporaries(self, source_count):
+        used = {item.index for item in self.P if item.table in (3, 5)}
+        kept = [entry for entry in self.result.identifiers
+                if entry.index <= source_count or entry.index in used]
+        indices = {entry.index: index for index, entry in enumerate(kept, 1)}
+        self.result.identifiers = [replace(entry, index=indices[entry.index],
+                                          address=indices[entry.index] if entry.declared else None)
+                                   for entry in kept]
+        self.P = [replace(item, index=indices[item.index])
+                  if item.table in (3, 5) else item for item in self.P]
+
+    def simplify_for(self, token, counter, start, bound_code, body_start, body_end):
+        # Неизменяемую границу можно читать непосредственно, как в ручном ПОЛИЗ.
+        # Если тело меняет её переменные, остаётся вариант с сохранённой границей.
+        bound_ids = {item.index for item in bound_code if item.table == 3}
+        body = self.P[body_start - 1:body_end - 1]
+        writes = {item.index for item in body if item.table == 5}
+        if bound_ids & (writes | {counter.index}):
+            return
+        del self.P[start - 1:]
+        self.put_l(counter)
+        self.P.extend(bound_code)
+        self.put_op('<=', token)
+        end = self.reserve(token)
+        self.put_op('!F', token)
+        shift = self.free - body_start
+        for item in body:
+            if item.table == 0:
+                # Вложенные if/while/for содержат абсолютные номера команд.
+                item = replace(item, index=item.index + shift, text=str(item.index + shift))
+            self.P.append(item)
+        self.put_l5(counter)
+        self.put_l(counter)
+        self.put_lex(6, 1, '1', token)
+        self.put_op('+', token)
+        self.put_op(':=', token)
+        self.make(start, token)
+        self.put_op('JMP', token)
+        self.patch(end, self.free)
+
     def ForSt(self):
         token = self.LEX
         self.take('for', 'ForSt')
         counter = self.LEX
         self.assignment(counter=True)
+        start = self.free
         bound = self.temporary(token, 'bound')
         step = self.temporary(token, 'step')
         self.take('to', 'ForSt')
         self.put_l5(bound)
+        bound_start = self.free
         self.for_expression('Граница for')
+        bound_code = self.P[bound_start - 1:]
         self.put_op(':=', token)
         self.put_l5(step)
-        if self.EQ('step'):
+        explicit_step = self.EQ('step')
+        if explicit_step:
             self.gl()
             self.for_expression('Шаг for')
         else:
@@ -187,8 +232,10 @@ class Compiler(SemanticAnalyzer):
         self.put_op('or', token)
         end = self.reserve(token)
         self.put_op('!F', token)
+        body_start = self.free
         self.statement("В цикле «for» после границы и шага требуется оператор тела")
         self.take('next', 'ForSt')
+        body_end = self.free
         self.put_l5(counter)
         self.put_l(counter)
         self.put_l(step)
@@ -197,3 +244,5 @@ class Compiler(SemanticAnalyzer):
         self.make(beginning, token)
         self.put_op('JMP', token)
         self.patch(end, self.free)
+        if not explicit_step:
+            self.simplify_for(token, counter, start, bound_code, body_start, body_end)

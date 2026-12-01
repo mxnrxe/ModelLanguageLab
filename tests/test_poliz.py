@@ -16,6 +16,70 @@ def compile_source(source):
 
 
 class PolizTests(unittest.TestCase):
+    def test_handwritten_intervals_exact_positions(self):
+        source = (Path(__file__).resolve().parents[1] /
+                  'examples/poliz/valid/12_intervals.txt').read_text(encoding='utf-8')
+        p = compile_source(source)
+        self.assertTrue(p.ok, p.diagnostics)
+        self.assertEqual([item.text for item in p.code],
+            '&n R &i 1 := i n <= 40 !F &x R x 10 <= 22 !F 1 W 33 ! '
+            'x 20 <= 31 !F 2 W 33 ! 3 W &i i 1 + := 6 ! .'.split())
+        self.assertFalse(any(entry.name.startswith('@') for entry in p.identifiers))
+        for inputs, expected in (
+            (['3', '5', '15', '25'], ['1', '2', '3']),
+            (['7', '0', '9.5', '10', '10.1', '20', '20.1', '100'],
+             ['1', '1', '1', '2', '2', '3', '3']),
+            (['0'], []), (['-1'], []),
+        ):
+            result = Interpreter().run(p, inputs)
+            self.assertTrue(result.ok, result.error)
+            self.assertEqual(result.output, expected)
+
+    def test_handwritten_counter_exact_positions(self):
+        p, r = self.run_source('dim n,i,k,x %\nk := 0\nreadln n\n'
+            'for i := 1 to n [readln x\nif (x > 10) k := k + 1] next\n'
+            'writeln k\nend', ['4', '5', '15', '10', '20'])
+        self.assertEqual([item.text for item in p.code],
+            '&k 0 := &n R &i 1 := i n <= 33 !F &x R x 10 > 26 !F '
+            '&k k 1 + := &i i 1 + := 9 ! k W .'.split())
+        self.assertEqual(r.output, ['2'])
+
+    def test_simple_for_nested_jump_relocation_and_temporaries(self):
+        sources = (
+            ('dim i,j,n %:n := 2:for i := 1 to 2 '
+             'for j := 1 to n [writeln i * 10 + j:n := 1] next next:end',
+             ['11', '12', '21']),
+            ('dim i,j %:for i := 1 to 2 '
+             'for j := 2 to 1 step (0 - 1) writeln i * 10 + j next next:end',
+             ['12', '11', '22', '21']),
+            ('dim i,j %:for i := 1 to 2 [j := 0:while (j < 2) '
+             '[if (j = 0) writeln i else writeln 9:j := j + 1]] next:end',
+             ['1', '9', '2', '9']),
+        )
+        for source, expected in sources:
+            p, r = self.run_source(source)
+            self.assertEqual(r.output, expected)
+            self.assertEqual([entry.index for entry in p.identifiers],
+                             list(range(1, len(p.identifiers) + 1)))
+            for item in p.code:
+                if item.table == 0:
+                    self.assertTrue(1 <= item.index <= len(p.code))
+
+    def test_short_for_matches_general_translation(self):
+        source = (Path(__file__).resolve().parents[1] /
+                  'examples/poliz/valid/12_intervals.txt').read_text(encoding='utf-8')
+        short = compile_source(source)
+        with patch.object(Compiler, 'simplify_for', return_value=None):
+            general = compile_source(source)
+        for n in range(-2, 9):
+            inputs = [str(n)] + ['0', '10', '10.01', '20', '20.01', '100', '5', '15'][:max(n, 0)]
+            a, b = Interpreter().run(short, inputs), Interpreter().run(general, inputs)
+            self.assertTrue(a.ok, a.error)
+            self.assertTrue(b.ok, b.error)
+            self.assertEqual(a.output, b.output)
+            for entry in short.identifiers:
+                self.assertEqual(a.memory.get(entry.index), b.memory.get(entry.index))
+
     def test_decimal_output_rounding(self):
         cases = [
             (Fraction(1,3), '0.333333333333'),

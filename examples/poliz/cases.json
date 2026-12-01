@@ -127,6 +127,22 @@
     ]
   },
   {
+    "file": "valid/12_intervals.txt",
+    "title": "Практика: for и номера промежутков",
+    "ok": true,
+    "inputs": [
+      "3",
+      "5",
+      "15",
+      "25"
+    ],
+    "output": [
+      "1",
+      "2",
+      "3"
+    ]
+  },
+  {
     "file": "invalid/01_lexical.txt",
     "title": "Недопустимый символ",
     "ok": false,
